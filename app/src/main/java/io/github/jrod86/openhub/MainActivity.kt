@@ -532,6 +532,11 @@ private fun StickersTab(
                             FilledTonalButton(onClick = onOpenKeyboardClick) { Text("Explore") }
                         }
                     }
+                    Text(
+                        "Open Hub ${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -629,6 +634,11 @@ private fun ProTab(
                             }
                         }
                     }
+                    Text(
+                        "Open Hub ${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
