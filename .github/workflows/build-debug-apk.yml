@@ -29,11 +29,13 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 
-      - name: Publish unzipped Release APK
+       - name: Publish numbered Release APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          VER=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts)
+          TAG="v${VER}"
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
-          cp "$APK" "OpenHub-debug.apk"
-          gh release create "latest-debug" "OpenHub-debug.apk" --title "Open Hub Latest Debug" --notes "Latest debug APK" || \
-            gh release upload "latest-debug" "OpenHub-debug.apk" --clobber
+          cp "$APK" "OpenHub-${TAG}.apk"
+          gh release create "$TAG" "OpenHub-${TAG}.apk" --title "Open Hub $TAG" --notes "Open Hub $TAG debug APK" || \
+            gh release upload "$TAG" "OpenHub-${TAG}.apk" --clobber
