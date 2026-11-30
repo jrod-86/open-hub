@@ -1,8 +1,12 @@
 package io.github.jrod86.openhub
 
+import android.content.Context
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.ZipInputStream
 
 data class HubStickerPack(
     val id: String,
@@ -13,6 +17,7 @@ data class HubStickerPack(
     val featured: Boolean,
     val tier: String,
     val iconUrl: String,
+    val previewUrl: String?,
     val zipUrl: String,
     val whatsappUrl: String?,
     val telegramUrl: String?,
@@ -74,6 +79,7 @@ object CatalogRepository {
                         featured = p.optBoolean("featured", true),
                         tier = p.optString("tier", "free").ifBlank { "free" },
                         iconUrl = BASE + p.getString("icon"),
+                        previewUrl = p.optString("preview").takeIf { it.isNotBlank() }?.let { BASE + it },
                         zipUrl = BASE + p.getString("zip"),
                         whatsappUrl = p.optString("whatsapp").takeIf { it.isNotBlank() }?.let { BASE + it },
                         telegramUrl = p.optString("telegram").takeIf { it.isNotBlank() },
@@ -102,5 +108,52 @@ object CatalogRepository {
         }
 
         return HubCatalog(packs = packs, wallpapers = wallpapers)
+    }
+
+    /** Downloads and caches a single remote animated preview WebP file. */
+    fun cacheCoverPreview(ctx: Context, packId: String, url: String): File {
+        val dir = File(ctx.cacheDir, "cover_previews").apply { mkdirs() }
+        val ext = if (url.endsWith(".webp", true)) "webp" else "png"
+        val file = File(dir, "${packId.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.$ext")
+        if (!file.exists() || file.length() < 1024) {
+            file.writeBytes(downloadBytes(url))
+        }
+        return file
+    }
+
+    /**
+     * Downloads and caches all animated WebP stickers for a pack (preferring the smaller
+     * WhatsApp-spec ZIP for fast preview loading!) and returns the sorted list of local files.
+     */
+    fun loadPackStickers(ctx: Context, pack: HubStickerPack): List<File> {
+        val safeId = pack.id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val dir = File(File(ctx.cacheDir, "pack_previews"), safeId)
+        val readyFlag = File(dir, ".ready")
+        if (readyFlag.exists()) {
+            val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".webp", true) }
+                ?.sortedBy { it.name }.orEmpty()
+            if (existing.size >= minOf(pack.count, 10)) return existing
+        }
+
+        if (dir.exists()) dir.deleteRecursively()
+        dir.mkdirs()
+
+        val sourceUrl = pack.whatsappUrl ?: pack.zipUrl
+        val bytes = downloadBytes(sourceUrl)
+        val out = mutableListOf<File>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                if (!e.isDirectory && e.name.endsWith(".webp", true)) {
+                    val name = e.name.substringAfterLast('/')
+                    val f = File(dir, name)
+                    f.writeBytes(zis.readBytes())
+                    out.add(f)
+                }
+                e = zis.nextEntry
+            }
+        }
+        readyFlag.writeText("ok")
+        return out.sortedBy { it.name }
     }
 }

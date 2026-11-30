@@ -2,16 +2,14 @@ package io.github.jrod86.openhub
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +19,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +34,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Wallpaper
@@ -47,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -64,7 +65,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -72,7 +72,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private val OpenHubColors = darkColorScheme(
     primary = Color(0xFFFF7A45),
@@ -110,40 +110,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val bitmapCache = mutableMapOf<String, Bitmap>()
-
-@Composable
-private fun PackArtwork(url: String, sizeDp: Int) {
-    val bmp by produceState(bitmapCache[url], url) {
-        if (value == null) {
-            value = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = CatalogRepository.downloadBytes(url)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                }.getOrNull()
-            }?.also { bitmapCache[url] = it }
-        }
-    }
-    Box(
-        modifier = Modifier
-            .size(sizeDp.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF1E2330)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (bmp != null) {
-            Image(
-                bitmap = bmp!!.asImageBitmap(),
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(6.dp),
-            )
-        } else {
-            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-        }
-    }
-}
+private fun prettyStickerLabel(file: File): String =
+    file.nameWithoutExtension
+        .removePrefix("upg_")
+        .replace(Regex("^\\d+[_-]"), "")
+        .replace(Regex("^(mood|life|meme|cheeky|holiday|joy)[_-]"), "")
+        .replace('_', ' ')
+        .replace('-', ' ')
+        .replaceFirstChar { it.uppercase() }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -157,7 +131,8 @@ private fun OpenHubApp() {
     var catalog by remember { mutableStateOf<HubCatalog?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
-    var selectedPack by remember { mutableStateOf<HubStickerPack?>(null) }
+    var viewingPack by remember { mutableStateOf<HubStickerPack?>(null) }
+    var waDialogPack by remember { mutableStateOf<HubStickerPack?>(null) }
     var waBusy by remember { mutableStateOf(false) }
 
     val billing = remember { OpenHubProBilling(ctx) { msg -> statusMsg = msg } }
@@ -190,134 +165,106 @@ private fun OpenHubApp() {
             .onFailure { error = "Couldn't load the Open Hub store. Check your internet connection." }
     }
 
-    // Pack detail / export dialog
-    selectedPack?.let { pack ->
-        val locked = pack.isPro && !isProUnlocked
+    // Hardware back returns from pack browser to home grid
+    BackHandler(enabled = viewingPack != null) {
+        viewingPack = null
+    }
+
+    // WhatsApp 25-sticker part picker dialog
+    waDialogPack?.let { pack ->
         val chunks = WhatsAppStickerBridge.chunkCount(pack.count)
         AlertDialog(
-            onDismissRequest = { if (!waBusy) selectedPack = null },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PackArtwork(pack.iconUrl, 48)
-                    Column {
-                        Text(pack.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            onDismissRequest = { if (!waBusy) waDialogPack = null },
+            title = { Text("Add ${pack.name} to WhatsApp") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (chunks > 1)
+                            "Split evenly into $chunks parts of ${WhatsAppStickerProvider.MAX_PER_PACK} stickers for WhatsApp:"
+                        else
+                            "Tap below to add ${pack.name} directly into WhatsApp.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (waBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text("Preparing WhatsApp pack…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (!hasWhatsApp) {
                         Text(
-                            "${pack.count} animated stickers · " + if (pack.isPro) "Pro" else "Free",
+                            "Install WhatsApp on this device to export native WhatsApp packs.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (pack.credit.isNotBlank()) {
-                        Text(pack.credit, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (locked) {
-                        Text(
-                            "This Pro pack is part of Open Hub Pro (coming soon with a 28-day free trial!).",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Button(
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                selectedPack = null
-                                navTab = 2
-                            },
-                        ) { Text("View Open Hub Pro") }
                     } else {
-                        if (pack.whatsappUrl != null) {
-                            Text(
-                                if (chunks > 1)
-                                    "Add to WhatsApp ($chunks even parts of ${WhatsAppStickerProvider.MAX_PER_PACK} stickers):"
-                                else
-                                    "Add directly to WhatsApp:",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (waBusy) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    Text("Preparing WhatsApp pack…", style = MaterialTheme.typography.bodySmall)
-                                }
-                            } else if (!hasWhatsApp) {
-                                Text(
-                                    "Install WhatsApp on this device to export native WhatsApp packs.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                for (idx in 0 until chunks) {
-                                    val start = idx * WhatsAppStickerProvider.MAX_PER_PACK + 1
-                                    val end = minOf((idx + 1) * WhatsAppStickerProvider.MAX_PER_PACK, pack.count)
-                                    FilledTonalButton(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = {
-                                            waBusy = true
-                                            scope.launch {
-                                                val staged = withContext(Dispatchers.IO) {
-                                                    runCatching { WhatsAppStickerBridge.stageChunk(ctx, pack, idx) }
-                                                }
-                                                waBusy = false
-                                                staged.onSuccess { (waId, waName) ->
-                                                    runCatching {
-                                                        waLauncher.launch(WhatsAppStickerBridge.buildEnablePackIntent(waId, waName))
-                                                    }.onFailure {
-                                                        statusMsg = "Couldn't open WhatsApp."
-                                                    }
-                                                }.onFailure {
-                                                    statusMsg = "Couldn't prepare WhatsApp pack: ${it.message}"
-                                                }
-                                            }
-                                        },
-                                    ) {
-                                        Text(if (chunks > 1) "Add to WhatsApp · Part ${idx + 1} ($start–$end)" else "Add to WhatsApp")
-                                    }
-                                }
-                            }
-                        }
-                        if (pack.telegramUrl != null) {
-                            OutlinedButton(
+                        for (idx in 0 until chunks) {
+                            val start = idx * WhatsAppStickerProvider.MAX_PER_PACK + 1
+                            val end = minOf((idx + 1) * WhatsAppStickerProvider.MAX_PER_PACK, pack.count)
+                            FilledTonalButton(
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
-                                    runCatching {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pack.telegramUrl)))
-                                    }.onFailure { statusMsg = "Couldn't open Telegram link." }
-                                },
-                            ) { Text("Add to Telegram") }
-                        }
-                        Button(
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                if (openKeyboardPkg != null) {
-                                    val launch = ctx.packageManager.getLaunchIntentForPackage(openKeyboardPkg)
-                                    if (launch != null) {
-                                        ctx.startActivity(launch)
-                                    } else {
-                                        statusMsg = "Open Keyboard is installed — open its Sticker Store to get ${pack.name}!"
+                                    waBusy = true
+                                    scope.launch {
+                                        val staged = withContext(Dispatchers.IO) {
+                                            runCatching { WhatsAppStickerBridge.stageChunk(ctx, pack, idx) }
+                                        }
+                                        waBusy = false
+                                        staged.onSuccess { (waId, waName) ->
+                                            runCatching {
+                                                waLauncher.launch(WhatsAppStickerBridge.buildEnablePackIntent(waId, waName))
+                                            }.onFailure {
+                                                statusMsg = "Couldn't open WhatsApp."
+                                            }
+                                        }.onFailure {
+                                            statusMsg = "Couldn't prepare WhatsApp pack: ${it.message}"
+                                        }
                                     }
-                                } else {
-                                    runCatching {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jrod-86/open-keyboard")))
-                                    }.onFailure { statusMsg = "Couldn't open Open Keyboard download page." }
-                                }
-                            },
-                        ) {
-                            Text(
-                                if (openKeyboardPkg != null)
-                                    "Open in Open Keyboard (Messenger / SMS)"
-                                else
-                                    "Get Open Keyboard (for Messenger & SMS)"
-                            )
+                                },
+                            ) {
+                                Text(if (chunks > 1) "Add Part ${idx + 1} (stickers $start–$end)" else "Add to WhatsApp")
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(enabled = !waBusy, onClick = { selectedPack = null }) { Text("Close") }
+                TextButton(enabled = !waBusy, onClick = { waDialogPack = null }) { Text("Done") }
             },
         )
+    }
+
+    val openPack = viewingPack
+    if (openPack != null) {
+        PackDetailScreen(
+            pack = openPack,
+            isProUnlocked = isProUnlocked,
+            openKeyboardPkg = openKeyboardPkg,
+            statusMsg = statusMsg,
+            onDismissStatus = { statusMsg = null },
+            onBack = { viewingPack = null },
+            onAddWhatsApp = { waDialogPack = openPack },
+            onAddTelegram = {
+                openPack.telegramUrl?.let { url ->
+                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        .onFailure { statusMsg = "Couldn't open Telegram link." }
+                }
+            },
+            onOpenKeyboard = {
+                if (openKeyboardPkg != null) {
+                    val launch = ctx.packageManager.getLaunchIntentForPackage(openKeyboardPkg)
+                    if (launch != null) ctx.startActivity(launch)
+                } else {
+                    runCatching {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jrod-86/open-keyboard")))
+                    }
+                }
+            },
+            onOpenProTab = {
+                viewingPack = null
+                navTab = 2
+            },
+        )
+        return
     }
 
     Scaffold(
@@ -400,10 +347,13 @@ private fun OpenHubApp() {
                     tierFilter = tierFilter,
                     isProUnlocked = isProUnlocked,
                     onFilterChange = { tierFilter = it },
-                    onPackClick = { selectedPack = it },
+                    onPackClick = { viewingPack = it },
                     onOpenKeyboardClick = {
-                        val okUrl = "https://github.com/jrod-86/open-keyboard"
-                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(okUrl))) }
+                        if (openKeyboardPkg != null) {
+                            ctx.packageManager.getLaunchIntentForPackage(openKeyboardPkg)?.let { ctx.startActivity(it) }
+                        } else {
+                            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jrod-86/open-keyboard"))) }
+                        }
                     },
                 )
                 1 -> WallpapersTab(catalog?.wallpapers.orEmpty())
@@ -416,6 +366,189 @@ private fun OpenHubApp() {
                     onRestore = { billing.restorePurchases() },
                     onDebugToggle = { billing.setDebugProUnlocked(!isProUnlocked) },
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PackDetailScreen(
+    pack: HubStickerPack,
+    isProUnlocked: Boolean,
+    openKeyboardPkg: String?,
+    statusMsg: String?,
+    onDismissStatus: () -> Unit,
+    onBack: () -> Unit,
+    onAddWhatsApp: () -> Unit,
+    onAddTelegram: () -> Unit,
+    onOpenKeyboard: () -> Unit,
+    onOpenProTab: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val locked = pack.isPro && !isProUnlocked
+    var stickers by remember(pack.id) { mutableStateOf<List<File>?>(null) }
+    var loadError by remember(pack.id) { mutableStateOf<String?>(null) }
+    var zoomedFile by remember { mutableStateOf<File?>(null) }
+
+    LaunchedEffect(pack.id) {
+        val res = withContext(Dispatchers.IO) { runCatching { CatalogRepository.loadPackStickers(ctx, pack) } }
+        res.onSuccess { stickers = it }
+            .onFailure { loadError = "Couldn't load sticker previews. Check your connection." }
+    }
+
+    zoomedFile?.let { file ->
+        AlertDialog(
+            onDismissRequest = { zoomedFile = null },
+            title = { Text(prettyStickerLabel(file), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF1E2330)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedStickerFile(
+                        file = file,
+                        modifier = Modifier.fillMaxSize().padding(12.dp),
+                        targetPx = 512,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { zoomedFile = null }) { Text("Close") } },
+        )
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(pack.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (pack.isPro) "PRO" else "FREE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (pack.isPro) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (pack.isPro) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        Text(
+                            "${pack.count} animated stickers · Tap any sticker to zoom",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            statusMsg?.let { msg ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onDismissStatus) { Text("OK") }
+                }
+            }
+
+            // Action strip at top so user can install on WhatsApp, Telegram, or Open Keyboard in 1 tap
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (locked) {
+                        Text(
+                            "Preview all ${pack.count} Pro stickers below! Unlock with Open Hub Pro (28-day free trial).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(modifier = Modifier.fillMaxWidth(), onClick = onOpenProTab) {
+                            Text("Unlock with Open Hub Pro")
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (pack.whatsappUrl != null) {
+                                Button(modifier = Modifier.weight(1f), onClick = onAddWhatsApp) {
+                                    Text("WhatsApp", maxLines = 1)
+                                }
+                            }
+                            if (pack.telegramUrl != null) {
+                                FilledTonalButton(modifier = Modifier.weight(1f), onClick = onAddTelegram) {
+                                    Text("Telegram", maxLines = 1)
+                                }
+                            }
+                        }
+                        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onOpenKeyboard) {
+                            Text(
+                                if (openKeyboardPkg != null)
+                                    "Open in Open Keyboard (Messenger / SMS)"
+                                else
+                                    "Get Open Keyboard (Messenger / SMS)"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Full 3-column animated sticker grid
+            when {
+                loadError != null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(loadError!!, color = MaterialTheme.colorScheme.error)
+                }
+                stickers == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator()
+                        Text("Loading all ${pack.count} animated stickers…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                else -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        contentPadding = PaddingValues(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(stickers!!, key = { it.name }) { file ->
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF181C26))
+                                    .clickable { zoomedFile = file }
+                                    .padding(6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AnimatedStickerFile(
+                                    file = file,
+                                    modifier = Modifier.fillMaxSize(),
+                                    targetPx = 220,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -476,7 +609,7 @@ private fun StickersTab(
                         ) {
                             Box(Modifier.fillMaxWidth()) {
                                 Box(Modifier.align(Alignment.Center)) {
-                                    PackArtwork(pack.iconUrl, 112)
+                                    AnimatedPackCover(pack, 118)
                                 }
                                 val badgeText = when {
                                     !pack.isPro -> "FREE"
@@ -506,7 +639,7 @@ private fun StickersTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "${pack.count} animated stickers",
+                                "${pack.count} animated · Tap to view",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -532,11 +665,6 @@ private fun StickersTab(
                             FilledTonalButton(onClick = onOpenKeyboardClick) { Text("Explore") }
                         }
                     }
-                    Text(
-                        "Open Hub ${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }
@@ -634,11 +762,6 @@ private fun ProTab(
                             }
                         }
                     }
-                    Text(
-                        "Open Hub ${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }
