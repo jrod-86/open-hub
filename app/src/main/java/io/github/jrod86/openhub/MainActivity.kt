@@ -169,6 +169,11 @@ private fun OpenHubApp() {
     val yearlyPrice by billing.yearlyPrice.collectAsState()
     val monthlyPrice by billing.monthlyPrice.collectAsState()
     val hasWhatsApp = remember { WhatsAppStickerBridge.isWhatsAppInstalled(ctx) }
+    val openKeyboardPkg = remember {
+        listOf("io.github.jrod86.openkeyboard", "io.github.jrod86.openkeyboard.debug").firstOrNull { pkg ->
+            runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
+    }
 
     val waLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val err = result.data?.getStringExtra("validation_error")
@@ -281,6 +286,30 @@ private fun OpenHubApp() {
                                     }.onFailure { statusMsg = "Couldn't open Telegram link." }
                                 },
                             ) { Text("Add to Telegram") }
+                        }
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (openKeyboardPkg != null) {
+                                    val launch = ctx.packageManager.getLaunchIntentForPackage(openKeyboardPkg)
+                                    if (launch != null) {
+                                        ctx.startActivity(launch)
+                                    } else {
+                                        statusMsg = "Open Keyboard is installed — open its Sticker Store to get ${pack.name}!"
+                                    }
+                                } else {
+                                    runCatching {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jrod-86/open-keyboard")))
+                                    }.onFailure { statusMsg = "Couldn't open Open Keyboard download page." }
+                                }
+                            },
+                        ) {
+                            Text(
+                                if (openKeyboardPkg != null)
+                                    "Open in Open Keyboard (Messenger / SMS)"
+                                else
+                                    "Get Open Keyboard (for Messenger & SMS)"
+                            )
                         }
                     }
                 }
