@@ -572,10 +572,13 @@ private fun StickersTab(
             CircularProgressIndicator()
         }
         else -> {
+            val displayPacks = remember(catalog.packs, isProUnlocked) {
+                CatalogRepository.displayPacks(catalog.packs, isProUnlocked)
+            }
             val filtered = when (tierFilter) {
-                1 -> catalog.packs.filter { !it.isPro }
-                2 -> catalog.packs.filter { it.isPro }
-                else -> catalog.packs
+                1 -> displayPacks.filter { !it.isPro }
+                2 -> displayPacks.filter { it.isPro }
+                else -> displayPacks
             }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),

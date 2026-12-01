@@ -22,6 +22,9 @@ data class HubStickerPack(
     val whatsappUrl: String?,
     val telegramUrl: String?,
     val sizeKb: Int,
+    val extraZipUrls: List<String> = emptyList(),
+    val extraWhatsappUrls: List<String> = emptyList(),
+    val isMergedPro: Boolean = false,
 ) {
     val isPro: Boolean get() = tier.equals("pro", ignoreCase = true)
 }
@@ -110,6 +113,42 @@ object CatalogRepository {
         return HubCatalog(packs = packs, wallpapers = wallpapers)
     }
 
+    /**
+     * When Pro is unlocked, automatically merges any `<id>` (50 Free) + `<id>-pro` (50 Pro)
+     * pair into ONE unified 100-sticker pack so Pro users never see two separate 50-packs.
+     */
+    fun displayPacks(packs: List<HubStickerPack>, isProUnlocked: Boolean): List<HubStickerPack> {
+        if (!isProUnlocked) return packs
+        val proByBaseId = packs
+            .filter { it.isPro && it.id.endsWith("-pro") }
+            .associateBy { it.id.removeSuffix("-pro") }
+        val consumedProIds = mutableSetOf<String>()
+        val result = mutableListOf<HubStickerPack>()
+        for (p in packs) {
+            if (p.id in consumedProIds) continue
+            val proMate = if (!p.isPro) proByBaseId[p.id] else null
+            if (proMate != null) {
+                consumedProIds.add(proMate.id)
+                result.add(
+                    p.copy(
+                        id = "${p.id}-full",
+                        count = p.count + proMate.count,
+                        tier = "pro",
+                        credit = proMate.credit.ifBlank { p.credit },
+                        telegramUrl = p.telegramUrl ?: proMate.telegramUrl,
+                        sizeKb = p.sizeKb + proMate.sizeKb,
+                        extraZipUrls = listOf(proMate.zipUrl),
+                        extraWhatsappUrls = listOfNotNull(proMate.whatsappUrl),
+                        isMergedPro = true,
+                    )
+                )
+            } else {
+                result.add(p)
+            }
+        }
+        return result
+    }
+
     /** Downloads and caches a single remote animated preview WebP file. */
     fun cacheCoverPreview(ctx: Context, packId: String, url: String): File {
         val dir = File(ctx.cacheDir, "cover_previews").apply { mkdirs() }
@@ -132,28 +171,34 @@ object CatalogRepository {
         if (readyFlag.exists()) {
             val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".webp", true) }
                 ?.sortedBy { it.name }.orEmpty()
-            if (existing.size >= minOf(pack.count, 10)) return existing
+            if (existing.size >= pack.count && existing.isNotEmpty()) return existing
         }
 
         if (dir.exists()) dir.deleteRecursively()
         dir.mkdirs()
 
-        val sourceUrl = pack.whatsappUrl ?: pack.zipUrl
-        val bytes = downloadBytes(sourceUrl)
+        val sourceUrls = if (pack.whatsappUrl != null) {
+            listOf(pack.whatsappUrl) + pack.extraWhatsappUrls
+        } else {
+            listOf(pack.zipUrl) + pack.extraZipUrls
+        }
         val out = mutableListOf<File>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            var e = zis.nextEntry
-            while (e != null) {
-                if (!e.isDirectory && e.name.endsWith(".webp", true)) {
-                    val name = e.name.substringAfterLast('/')
-                    val f = File(dir, name)
-                    f.writeBytes(zis.readBytes())
-                    out.add(f)
+        for (sourceUrl in sourceUrls) {
+            val bytes = downloadBytes(sourceUrl)
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var e = zis.nextEntry
+                while (e != null) {
+                    if (!e.isDirectory && e.name.endsWith(".webp", true)) {
+                        val name = e.name.substringAfterLast('/')
+                        val f = File(dir, name)
+                        f.writeBytes(zis.readBytes())
+                        out.add(f)
+                    }
+                    e = zis.nextEntry
                 }
-                e = zis.nextEntry
             }
         }
         readyFlag.writeText("ok")
-        return out.sortedBy { it.name }
+        return out.distinctBy { it.name }.sortedBy { it.name }
     }
 }
