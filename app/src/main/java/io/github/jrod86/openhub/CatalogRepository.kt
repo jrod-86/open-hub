@@ -25,9 +25,19 @@ data class HubStickerPack(
     val extraZipUrls: List<String> = emptyList(),
     val extraWhatsappUrls: List<String> = emptyList(),
     val isMergedPro: Boolean = false,
+    val freeCount: Int = count,
+    val proCount: Int = 0,
+    val proPreviewUrl: String? = null,
 ) {
     val isPro: Boolean get() = tier.equals("pro", ignoreCase = true)
+    val hasProBonus: Boolean get() = proCount > 0
+    val totalCount: Int get() = if (proCount > 0 && !isMergedPro) freeCount + proCount else count
 }
+
+data class PackStickerItem(
+    val file: File,
+    val isProOnly: Boolean,
+)
 
 data class HubWallpaperItem(
     val id: String,
@@ -114,11 +124,12 @@ object CatalogRepository {
     }
 
     /**
-     * When Pro is unlocked, automatically merges any `<id>` (50 Free) + `<id>-pro` (50 Pro)
-     * pair into ONE unified 100-sticker pack so Pro users never see two separate 50-packs.
+     * Always combines any `<id>` (50 Free) + `<id>-pro` (50 Pro) pair into ONE single character card:
+     * - On Free: installs the 50 Free right away, previews all 100 (tagging the 50 bonus as PRO),
+     *   and shows a clean `50 Free · +50 Pro` badge.
+     * - On Pro: seamlessly upgrades that same card into a unified 100-sticker pack (`50 Free + 50 Pro`).
      */
     fun displayPacks(packs: List<HubStickerPack>, isProUnlocked: Boolean): List<HubStickerPack> {
-        if (!isProUnlocked) return packs
         val proByBaseId = packs
             .filter { it.isPro && it.id.endsWith("-pro") }
             .associateBy { it.id.removeSuffix("-pro") }
@@ -129,19 +140,35 @@ object CatalogRepository {
             val proMate = if (!p.isPro) proByBaseId[p.id] else null
             if (proMate != null) {
                 consumedProIds.add(proMate.id)
-                result.add(
-                    p.copy(
-                        id = "${p.id}-full",
-                        count = p.count + proMate.count,
-                        tier = "pro",
-                        credit = proMate.credit.ifBlank { p.credit },
-                        telegramUrl = p.telegramUrl ?: proMate.telegramUrl,
-                        sizeKb = p.sizeKb + proMate.sizeKb,
-                        extraZipUrls = listOf(proMate.zipUrl),
-                        extraWhatsappUrls = listOfNotNull(proMate.whatsappUrl),
-                        isMergedPro = true,
+                if (isProUnlocked) {
+                    result.add(
+                        p.copy(
+                            id = "${p.id}-full",
+                            count = p.count + proMate.count,
+                            tier = "pro",
+                            credit = proMate.credit.ifBlank { p.credit },
+                            telegramUrl = p.telegramUrl ?: proMate.telegramUrl,
+                            sizeKb = p.sizeKb + proMate.sizeKb,
+                            extraZipUrls = listOf(proMate.zipUrl),
+                            extraWhatsappUrls = listOfNotNull(proMate.whatsappUrl),
+                            isMergedPro = true,
+                            freeCount = p.count,
+                            proCount = proMate.count,
+                            proPreviewUrl = null,
+                        )
                     )
-                )
+                } else {
+                    result.add(
+                        p.copy(
+                            tier = "free",
+                            credit = proMate.credit.ifBlank { p.credit },
+                            telegramUrl = p.telegramUrl ?: proMate.telegramUrl,
+                            freeCount = p.count,
+                            proCount = proMate.count,
+                            proPreviewUrl = proMate.whatsappUrl ?: proMate.zipUrl,
+                        )
+                    )
+                }
             } else {
                 result.add(p)
             }
@@ -160,45 +187,63 @@ object CatalogRepository {
         return file
     }
 
+    private fun extractZipWebps(url: String, dir: File): List<File> {
+        val bytes = downloadBytes(url)
+        val out = mutableListOf<File>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                if (!e.isDirectory && e.name.endsWith(".webp", true)) {
+                    val name = e.name.substringAfterLast('/')
+                    val f = File(dir, name)
+                    f.writeBytes(zis.readBytes())
+                    out.add(f)
+                }
+                e = zis.nextEntry
+            }
+        }
+        return out
+    }
+
     /**
-     * Downloads and caches all animated WebP stickers for a pack (preferring the smaller
-     * WhatsApp-spec ZIP for fast preview loading!) and returns the sorted list of local files.
+     * Loads all animated preview stickers for a pack, tagging locked bonus Pro stickers
+     * with `isProOnly = true` when the user is on the Free tier so they can browse all 100.
      */
-    fun loadPackStickers(ctx: Context, pack: HubStickerPack): List<File> {
+    fun loadPackStickerItems(ctx: Context, pack: HubStickerPack): List<PackStickerItem> {
         val safeId = pack.id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val dir = File(File(ctx.cacheDir, "pack_previews"), safeId)
-        val readyFlag = File(dir, ".ready")
+        val baseDir = File(File(ctx.cacheDir, "pack_previews"), safeId)
+        val freeDir = File(baseDir, "free")
+        val proDir = File(baseDir, "pro")
+        val readyFlag = File(baseDir, ".ready_v2")
+        val expectedTotal = pack.totalCount
+
         if (readyFlag.exists()) {
-            val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".webp", true) }
-                ?.sortedBy { it.name }.orEmpty()
-            if (existing.size >= pack.count && existing.isNotEmpty()) return existing
+            val freeFiles = freeDir.listFiles { f -> f.isFile && f.name.endsWith(".webp", true) }.orEmpty()
+            val proFiles = proDir.listFiles { f -> f.isFile && f.name.endsWith(".webp", true) }.orEmpty()
+            if (freeFiles.size + proFiles.size >= expectedTotal && expectedTotal > 0) {
+                return (freeFiles.map { PackStickerItem(it, false) } + proFiles.map { PackStickerItem(it, true) })
+                    .distinctBy { it.file.name }
+                    .sortedBy { it.file.name }
+            }
         }
 
-        if (dir.exists()) dir.deleteRecursively()
-        dir.mkdirs()
+        if (baseDir.exists()) baseDir.deleteRecursively()
+        freeDir.mkdirs()
 
-        val sourceUrls = if (pack.whatsappUrl != null) {
+        val unlockedUrls = if (pack.whatsappUrl != null) {
             listOf(pack.whatsappUrl) + pack.extraWhatsappUrls
         } else {
             listOf(pack.zipUrl) + pack.extraZipUrls
         }
-        val out = mutableListOf<File>()
-        for (sourceUrl in sourceUrls) {
-            val bytes = downloadBytes(sourceUrl)
-            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-                var e = zis.nextEntry
-                while (e != null) {
-                    if (!e.isDirectory && e.name.endsWith(".webp", true)) {
-                        val name = e.name.substringAfterLast('/')
-                        val f = File(dir, name)
-                        f.writeBytes(zis.readBytes())
-                        out.add(f)
-                    }
-                    e = zis.nextEntry
-                }
-            }
+        val items = mutableListOf<PackStickerItem>()
+        for (url in unlockedUrls) {
+            extractZipWebps(url, freeDir).forEach { items.add(PackStickerItem(it, false)) }
+        }
+        pack.proPreviewUrl?.let { proUrl ->
+            proDir.mkdirs()
+            extractZipWebps(proUrl, proDir).forEach { items.add(PackStickerItem(it, true)) }
         }
         readyFlag.writeText("ok")
-        return out.distinctBy { it.name }.sortedBy { it.name }
+        return items.distinctBy { it.file.name }.sortedBy { it.file.name }
     }
 }

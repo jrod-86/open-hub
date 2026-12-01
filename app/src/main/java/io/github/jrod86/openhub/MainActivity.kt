@@ -387,20 +387,43 @@ private fun PackDetailScreen(
 ) {
     val ctx = LocalContext.current
     val locked = pack.isPro && !isProUnlocked
-    var stickers by remember(pack.id) { mutableStateOf<List<File>?>(null) }
+    var stickers by remember(pack.id) { mutableStateOf<List<PackStickerItem>?>(null) }
     var loadError by remember(pack.id) { mutableStateOf<String?>(null) }
-    var zoomedFile by remember { mutableStateOf<File?>(null) }
+    var zoomedItem by remember { mutableStateOf<PackStickerItem?>(null) }
 
     LaunchedEffect(pack.id) {
-        val res = withContext(Dispatchers.IO) { runCatching { CatalogRepository.loadPackStickers(ctx, pack) } }
+        val res = withContext(Dispatchers.IO) { runCatching { CatalogRepository.loadPackStickerItems(ctx, pack) } }
         res.onSuccess { stickers = it }
             .onFailure { loadError = "Couldn't load sticker previews. Check your connection." }
     }
 
-    zoomedFile?.let { file ->
+    zoomedItem?.let { item ->
         AlertDialog(
-            onDismissRequest = { zoomedFile = null },
-            title = { Text(prettyStickerLabel(file), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            onDismissRequest = { zoomedItem = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        prettyStickerLabel(item.file),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (item.isProOnly) {
+                        Text(
+                            "PRO",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            },
             text = {
                 Box(
                     modifier = Modifier
@@ -411,13 +434,22 @@ private fun PackDetailScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedStickerFile(
-                        file = file,
+                        file = item.file,
                         modifier = Modifier.fillMaxSize().padding(12.dp),
                         targetPx = 512,
                     )
                 }
             },
-            confirmButton = { TextButton(onClick = { zoomedFile = null }) { Text("Close") } },
+            confirmButton = {
+                if (item.isProOnly) {
+                    TextButton(onClick = { zoomedItem = null; onOpenProTab() }) { Text("Unlock Pro") }
+                } else {
+                    TextButton(onClick = { zoomedItem = null }) { Text("Close") }
+                }
+            },
+            dismissButton = if (item.isProOnly) {
+                { TextButton(onClick = { zoomedItem = null }) { Text("Close") } }
+            } else null,
         )
     }
 
@@ -434,22 +466,44 @@ private fun PackDetailScreen(
                 title = {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(pack.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                if (pack.isPro) "PRO" else "FREE",
+                                pack.name,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            val detailBadge = when {
+                                pack.isMergedPro -> "PRO ✓"
+                                pack.hasProBonus -> "50 FREE + PRO"
+                                pack.isPro -> "PRO"
+                                else -> "FREE"
+                            }
+                            val isProPill = pack.isPro || pack.isMergedPro
+                            Text(
+                                detailBadge,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (pack.isPro) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = if (isProPill) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(if (pack.isPro) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer)
+                                    .background(if (isProPill) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer)
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
+                        val detailSub = when {
+                            pack.isMergedPro -> "${pack.count} stickers (${pack.freeCount} Free + ${pack.proCount} Pro)"
+                            pack.hasProBonus -> "${pack.freeCount} Free · +${pack.proCount} with Pro"
+                            else -> "${pack.count} animated stickers · Tap any to zoom"
+                        }
                         Text(
-                            "${pack.count} animated stickers · Tap any sticker to zoom",
+                            detailSub,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
@@ -507,6 +561,11 @@ private fun PackDetailScreen(
                                     "Get Open Keyboard (Messenger / SMS)"
                             )
                         }
+                        if (pack.hasProBonus && !isProUnlocked) {
+                            FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = onOpenProTab) {
+                                Text("Unlock +${pack.proCount} Pro Stickers (${pack.totalCount} total)")
+                            }
+                        }
                     }
                 }
             }
@@ -519,7 +578,7 @@ private fun PackDetailScreen(
                 stickers == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator()
-                        Text("Loading all ${pack.count} animated stickers…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Loading all ${pack.totalCount} animated stickers…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 else -> {
@@ -530,21 +589,36 @@ private fun PackDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(stickers!!, key = { it.name }) { file ->
+                        items(stickers!!, key = { it.file.name }) { item ->
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(Color(0xFF181C26))
-                                    .clickable { zoomedFile = file }
+                                    .clickable { zoomedItem = item }
                                     .padding(6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 AnimatedStickerFile(
-                                    file = file,
+                                    file = item.file,
                                     modifier = Modifier.fillMaxSize(),
                                     targetPx = 220,
                                 )
+                                if (item.isProOnly) {
+                                    Text(
+                                        "PRO",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -576,8 +650,8 @@ private fun StickersTab(
                 CatalogRepository.displayPacks(catalog.packs, isProUnlocked)
             }
             val filtered = when (tierFilter) {
-                1 -> displayPacks.filter { !it.isPro }
-                2 -> displayPacks.filter { it.isPro }
+                1 -> displayPacks.filter { !it.isPro || it.isMergedPro }
+                2 -> displayPacks.filter { it.isPro || it.hasProBonus }
                 else -> displayPacks
             }
             LazyVerticalGrid(
@@ -615,16 +689,21 @@ private fun StickersTab(
                                     AnimatedPackCover(pack, 118)
                                 }
                                 val badgeText = when {
+                                    pack.isMergedPro -> "PRO ✓"
+                                    pack.hasProBonus -> "50 FREE + PRO"
                                     !pack.isPro -> "FREE"
                                     isProUnlocked -> "PRO ✓"
                                     else -> "PRO"
                                 }
-                                val badgeBg = if (pack.isPro) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
-                                val badgeFg = if (pack.isPro) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                                val isProPill = pack.isPro || pack.isMergedPro
+                                val badgeBg = if (isProPill) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
+                                val badgeFg = if (isProPill) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
                                 Text(
                                     badgeText,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = badgeFg,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
@@ -641,10 +720,17 @@ private fun StickersTab(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val cardSub = when {
+                                pack.isMergedPro -> "${pack.count} (${pack.freeCount} Free + ${pack.proCount} Pro)"
+                                pack.hasProBonus -> "${pack.freeCount} Free · +${pack.proCount} Pro"
+                                else -> "${pack.count} animated · Free"
+                            }
                             Text(
-                                "${pack.count} animated · Tap to view",
+                                cardSub,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
