@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.jrod86.openhub"
         minSdk = 28
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.0.5"
+        versionCode = 6
+        versionName = "1.0.6"
     }
 
     signingConfigs {

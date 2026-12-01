@@ -689,13 +689,13 @@ private fun StickersTab(
                                     AnimatedPackCover(pack, 118)
                                 }
                                 val badgeText = when {
-                                    pack.isMergedPro -> "PRO ✓"
-                                    pack.hasProBonus -> "50 FREE + PRO"
+                                    pack.isMergedPro -> "ALL 100 ✓"
+                                    pack.hasProBonus -> "50 FREE"
                                     !pack.isPro -> "FREE"
                                     isProUnlocked -> "PRO ✓"
                                     else -> "PRO"
                                 }
-                                val isProPill = pack.isPro || pack.isMergedPro
+                                val isProPill = pack.isPro && !pack.isMergedPro
                                 val badgeBg = if (isProPill) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
                                 val badgeFg = if (isProPill) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
                                 Text(
@@ -721,9 +721,9 @@ private fun StickersTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val cardSub = when {
-                                pack.isMergedPro -> "${pack.count} (${pack.freeCount} Free + ${pack.proCount} Pro)"
-                                pack.hasProBonus -> "${pack.freeCount} Free · +${pack.proCount} Pro"
-                                else -> "${pack.count} animated · Free"
+                                pack.isMergedPro -> "${pack.freeCount} Free + ${pack.proCount} Pro ✓"
+                                pack.hasProBonus -> "${pack.freeCount} Free · ${pack.proCount} Pro"
+                                else -> "${pack.count} Free"
                             }
                             Text(
                                 cardSub,
